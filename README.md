@@ -2,24 +2,24 @@
 
 let's make some bread.
 
-A stock decision dashboard that sits on top of your own Questrade account. It shows what you really own once leverage is counted, where a sensible buy zone might be and why it might be wrong, and lets you plan a trade that you approve in the Questrade app.
+A stock dashboard that reads your own Questrade account. It shows your exposure with leverage counted, suggests what to do now, and gives each stock a buy zone with the reasons for and against it. You can plan a trade in it, and you approve every order in the Questrade app.
 
-These are rules applied to prices, not advice.
+The suggestions come from rules applied to prices. They are not financial advice, and they can be wrong.
 
 ## What's in it
 
 | Page | What it does |
 |---|---|
-| Today | What to do now: up to three moves in order, or nothing. Then all accounts plus outside holdings, exposure with leverage counted, stocks in a buy zone, daily movers and why they moved |
-| Stocks | A card for each stock: trend, buy zone, the case for and against, technicals, business numbers, and how the rules did on it |
-| Ideas | A split for new money, possible swaps, and a scan of the S&P 500 for stocks you do not own |
+| Today | Up to three suggested moves, or "Do nothing today". Below that are your accounts and outside holdings, exposure, stocks in a buy zone, and the day's movers |
+| Stocks | A card for each stock: trend, buy zone, the case for and against, technicals, fundamentals, and how the rules did on it in the past |
+| Ideas | A split for new money, possible swaps, and a scan of the S&P 500 for stocks you don't own |
 | Trade | A ticket with exposure before and after. Sending it asks for approval in the Questrade app |
 | Rule check | Replays the rules on about three years of weekly prices |
 | Setup | Your limits and holdings kept elsewhere |
 
 ## Use it with your own accounts
 
-The page is an artifact on claude.ai and holds nobody's data. It reads Questrade through the viewer's own connector and saves settings privately for each person.
+The page is an artifact on claude.ai. It reads Questrade through the connector of whoever opens it, and it saves each person's settings privately. The code has no account data in it.
 
 1. Connect Questrade to Claude at [claude.ai/directory/questrade](https://claude.ai/directory/questrade).
 2. Ask Claude: "Publish the `app` folder of krishchopra/green as a private artifact, with the capabilities in `app.capabilities.json`."
@@ -29,7 +29,7 @@ Someone outside your Claude organization can't use your copy, because Claude doe
 
 ## Code
 
-- `app/core.js`: every rule, as pure functions. The planned texting agent should import this file rather than copy it.
+- `app/core.js`: every rule, as pure functions. Import it instead of copying it, so that everything built on it gives the same answers.
 - `app/data.js`: Questrade calls, paced under its limit of 50 reads a minute.
 - `app/sp500.json`: the companies the opportunity scan checks. `tools/update-sp500.mjs` rebuilds it.
 - `app/app.js`, `index.html`, `style.css`: the page. There is no build step.
