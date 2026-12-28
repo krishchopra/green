@@ -344,8 +344,7 @@ export function swaps(holdings, stocks, ex, set = DEFAULTS, avoid = new Set()) {
     else if (nameOver > ex.owned * 0.005) { kind = 'limit'; part = Math.min(1, nameOver / m / h.value); why = `${Math.round(name.share * 100)}% of your money rides on ${key}, over your ${Math.round(set.capName * 100)}% limit.`; }
     else if (s.lev && levOver > ex.owned * 0.005) { kind = 'leverage'; part = Math.min(1, levOver / h.value); why = `Leveraged funds are ${levShare}% of your money, over your ${Math.round(set.capLeveraged * 100)}% limit.`; }
     else continue;
-    const to = good.find(g => g.symbol !== key && g.symbol !== s.symbol && home(g.symbol) === home(s.symbol)) || broad.find(b => home(b.symbol) === home(s.symbol));
-    if (!to) continue;
+    const to = good.find(g => g.symbol !== key && g.symbol !== s.symbol && home(g.symbol) === home(s.symbol)) || broad.find(b => home(b.symbol) === home(s.symbol) && b.symbol !== s.symbol) || null; // null: nothing suitable to buy, so keep the cash
     over.set(key, nameOver - h.value * part * m);
     if (s.lev) levOver -= h.value * part;
     const against = [];
@@ -354,7 +353,7 @@ export function swaps(holdings, stocks, ex, set = DEFAULTS, avoid = new Set()) {
     const reg = isRegistered(h.accountName);
     if (h.gain < 0) against.push(reg ? 'A loss inside a registered account can’t be claimed on your taxes.' : 'If you or a registered account of yours buys it back within 30 days, the loss can’t be claimed (superficial loss rule).');
     else if (!reg) against.push('Selling at a gain in this account is taxable.');
-    out.push({ ...h, kind, key, part, amount: h.value * part, to: to.symbol, toWhy: to.broad ? 'No stock on your list is in its buy zone with room, so a broad fund' : `${STATES[to.a.state].label}, inside its buy zone`, why, against, priority: Math.abs(s.lev || 1) * h.value * part });
+    out.push({ ...h, kind, key, part, amount: h.value * part, to: to?.symbol || null, toWhy: !to ? 'Nothing on your list fits, so keep the cash for now' : to.broad ? 'No stock on your list is in its buy zone with room, so a broad fund' : `${STATES[to.a.state].label}, inside its buy zone`, why, against, priority: Math.abs(s.lev || 1) * h.value * part });
   }
   return out.sort((a, b) => b.priority - a.priority).slice(0, 6);
 }
@@ -499,7 +498,7 @@ export function nextMoves({ stocks, holdings, accounts, ex, settings: set = DEFA
     if (w.kind === 'trend' && s.a.before !== 'downtrend') { held.push({ symbol: s.symbol, why: 'Just slipped into a downtrend. Wait for a second week before selling.' }); continue; }
     if (w.kind === 'trend' && t?.enough && t.edge > 0) { held.push({ symbol: s.symbol, why: 'In a downtrend, but selling on that signal has not helped with this stock before.' }); continue; }
     moves.push({ id: `sell-${w.symbol}`, rank: w.kind === 'trend' ? 1 : 0, side: 'sell', symbol: w.symbol, account: w.account, accountName: w.accountName, amount: w.amount, price: s.q.bid || s.q.last, then: w.to,
-      title: `Sell ${usd0(w.amount)} of ${w.symbol} and buy ${w.to}`, why: w.why, against: w.against[0], tax: w.against[1] || null,
+      title: `Sell ${usd0(w.amount)} of ${w.symbol} and ${w.to ? `buy ${w.to}` : 'keep the cash'}`, why: w.why, against: w.against[0], tax: w.against[1] || null,
       change: w.kind !== 'trend' ? `Changes if ${w.kind === 'limit' ? `${w.key} falls` : 'leveraged funds fall'} back under your limit, or you raise it in Setup.` : `Changes if ${s.key} gets back above ${p2(s.a.flip.first)}.`,
       record: w.kind === 'trend' ? recordText(s) : null });
   }
@@ -533,9 +532,19 @@ export function nextMoves({ stocks, holdings, accounts, ex, settings: set = DEFA
     return { symbol: s.symbol, at: a.zone[1], gap: a.zone[1] / a.price - 1, text: `If ${s.symbol} drops to ${p2(a.zone[1])}, it enters its buy zone.` };
   }).filter(Boolean).sort((x, y) => Math.abs(x.gap) - Math.abs(y.gap)).slice(0, 3);
   const monthly = set.monthly > 0 ? newMoney(set.monthly, stocks.filter(s => !avoid.has(s.symbol)), ex, set) : null;
-  const n = open.length;
+  const n = open.length, over = overLimits(ex, set);
   return { headline: n === 0 ? 'Do nothing today' : n === 1 ? 'One move worth making' : `${n === 2 ? 'Two' : 'Three'} moves worth making, in this order`,
-    reason: n ? null : skipped.length ? 'You skipped what was suggested, and nothing else clears the bar.' : 'You’re inside your limits, and no buy has both a good price and money ready for it.', moves: open, skipped, held, triggers, monthly };
+    reason: n ? null : skipped.length ? 'You skipped what was suggested, and nothing else clears the bar.'
+      : over.length ? `No trade clears the bar today, but you’re not inside all your limits. ${over.join('. ')}. Send new money elsewhere for now.` : 'You’re inside your limits, and no buy has both a good price and money ready for it.', over, moves: open, skipped, held, triggers, monthly };
+}
+
+// Every limit the person is over, however slightly, so "inside your limits" is only said when it's true.
+export function overLimits(ex, set = DEFAULTS) {
+  const p = x => `${(x * 100).toFixed(1)}%`, out = [];
+  for (const n of ex.names) if (n.theme !== 'Cash and T-bills' && !isBasket(n.key) && n.share > set.capName) out.push(`${n.key} is ${p(n.share)} of your money, over your ${p(set.capName)} limit`);
+  for (const t of ex.themes) if (!['Broad market', 'Cash and T-bills'].includes(t.theme) && t.share > set.capTheme) out.push(`${t.theme} is ${p(t.share)}, over your ${p(set.capTheme)} limit`);
+  if (ex.leveragedShare > set.capLeveraged) out.push(`Leveraged funds are ${p(ex.leveragedShare)}, over your ${p(set.capLeveraged)} limit`);
+  return out;
 }
 
 // The same answer as a text message.

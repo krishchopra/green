@@ -229,3 +229,17 @@ test('the picture is built from raw broker data', () => {
   assert.equal(Math.round(p.ex.owned), 300); assert.equal(p.stocks.find(s => s.symbol === 'ABCU').key, 'ABC'); assert.equal(p.stocks.find(s => s.symbol === 'ABCU').theme, 'Communication Services');
   assert.deepEqual(p.notes, ['GONE']);
 });
+
+test('an over-limit stock is trimmed to cash when there is nothing to buy instead', () => {
+  const pos = [['BIG', 180], ['B', 140], ['C', 140], ['D', 140], ['E', 140], ['F', 140], ['G', 120]].map(([symbol, value], i) => ({ symbol, value, theme: 'T' + i }));
+  const wait = pos.map(p => { const s = stock(p.symbol, 'uptrend', { theme: p.theme }); s.a = { ...s.a, inZone: false, price: 110 }; return s; });
+  const r = run(wait, pos.map(p => ({ ...p, value: p.value * 10 })), { cash: 0 });
+  assert.deepEqual(r.moves.map(m => [m.id, m.then]), [['sell-BIG', null]]); assert.match(r.moves[0].title, /keep the cash/);
+});
+
+test('"inside your limits" is never said when a limit is passed, even slightly', () => {
+  const pos = [vooPos, { symbol: 'ABCU', value: 1020, lev: 2, under: 'ABC', theme: 'Technology' }], s = stock('ABCU', 'uptrend', { lev: 2, under: 'ABC' });
+  const r = run([voo, s], pos, { cash: 0, settings: { ...set, capName: 0.5 } });
+  assert.equal(r.moves.length, 0); assert.doesNotMatch(r.reason, /You’re inside your limits/); assert.match(r.reason, /Leveraged funds are 10\.2%/);
+  assert.match(run([voo], [vooPos], { cash: 0 }).reason, /You’re inside your limits/);
+});
