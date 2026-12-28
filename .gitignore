@@ -1,0 +1,4 @@
+node_modules/
+agent/dist/
+.aws-sam/
+.env*

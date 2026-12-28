@@ -27,9 +27,13 @@ The page is an artifact on claude.ai and holds nobody's data. It reads Questrade
 
 Someone outside your Claude organization can't use your copy, because Claude doesn't offer connectors to outside viewers. They need their own, using the same steps.
 
+## Text it instead
+
+[`agent/`](agent/README.md) is a texting agent that reads your Questrade account and answers from the same rules. Setup takes a browser, an AWS account and a texting service of your own.
+
 ## Code
 
-- `app/core.js`: every rule, as pure functions. The planned texting agent should import this file rather than copy it.
+- `app/core.js`: every rule, as pure functions. The texting agent imports this file too.
 - `app/data.js`: Questrade calls, paced under its limit of 50 reads a minute.
 - `app/sp500.json`: the companies the opportunity scan checks. `tools/update-sp500.mjs` rebuilds it.
 - `app/app.js`, `index.html`, `style.css`: the page. There is no build step.
