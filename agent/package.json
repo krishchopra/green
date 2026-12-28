@@ -1,0 +1,23 @@
+{
+  "name": "green-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Texting agent that reads your Questrade account and uses the same rules as the dashboard",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build": "esbuild lambda.js --bundle --platform=node --target=node22 --format=cjs --minify-syntax --outfile=dist/index.js",
+    "deploy": "npm run build && sam deploy --template-file template.yaml --stack-name green-agent --resolve-s3 --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset",
+    "admin": "node admin.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/bedrock-sdk": "^1.4.2",
+    "@aws-sdk/client-dynamodb": "^3.1198.0",
+    "@aws-sdk/client-lambda": "^3.1198.0",
+    "@aws-sdk/client-ssm": "^3.1198.0",
+    "@aws-sdk/lib-dynamodb": "^3.1198.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

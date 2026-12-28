@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Texting agent for green. Run "npm run deploy" in this folder.
+Parameters:
+  Model:
+    Type: String
+    Default: global.anthropic.claude-opus-5-5
+    Description: Amazon Bedrock inference profile
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    CodeUri: dist/
+    MemorySize: 512
+    Environment:
+      Variables:
+        TABLE: !Ref Table
+        SECRETS: /green/agent
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: green-agent
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: k, AttributeType: S }]
+      KeySchema: [{ AttributeName: k, KeyType: HASH }]
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      SSESpecification: { SSEEnabled: true }
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings: { ThrottlingBurstLimit: 10, ThrottlingRateLimit: 5 }
+  Web:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: index.web
+      Timeout: 10
+      Environment:
+        Variables:
+          WORKER: !Ref Worker
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - LambdaInvokePolicy: { FunctionName: !Ref Worker }
+        - SSMParameterReadPolicy: { ParameterName: green/agent }
+      Events:
+        Sms: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /sms } }
+        Imessage: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /imessage } }
+  Worker:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: index.work
+      Timeout: 600
+      # A retry could text someone twice, so a failed run is logged and dropped.
+      EventInvokeConfig: { MaximumRetryAttempts: 0 }
+      Environment:
+        Variables:
+          MODEL: !Ref Model
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - SSMParameterReadPolicy: { ParameterName: green/agent }
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+              Resource:
+                - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*anthropic.*
+                - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.*
+                - !Sub arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.*
+      Events:
+        Morning:
+          Type: ScheduleV2
+          Properties: { ScheduleExpression: 'cron(0 8 * * ? *)', ScheduleExpressionTimezone: America/New_York, Input: '{"type":"morning"}', RetryPolicy: { MaximumRetryAttempts: 0 } }
+        Alerts:
+          Type: ScheduleV2
+          Properties: { ScheduleExpression: 'cron(5 10-15 ? * MON-FRI *)', ScheduleExpressionTimezone: America/New_York, Input: '{"type":"alerts"}', RetryPolicy: { MaximumRetryAttempts: 0 } }
+  WebLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${Web}', RetentionInDays: 14 }
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${Worker}', RetentionInDays: 14 }
+Outputs:
+  TwilioWebhook: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com/sms' }
+  SendblueWebhook: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com/imessage' }
