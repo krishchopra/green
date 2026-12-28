@@ -46,7 +46,7 @@ export function tools({ pic, user, save, now = Date.now }) {
       const b = await pic.all(), r = core.nextMoves({ ...b, settings: pic.settings, today: ny(now()).date });
       return {
         headline: r.headline, reason: r.reason, moves: r.moves.map(m => ({ do: m.title, account: m.accountName, near_price: r2(m.price), why: m.why, against: m.against, tax: m.tax, changes_if: m.change, past_record: m.record })), nearly: r.held, watch_for: r.triggers.map(t => t.text),
-        other_swaps: core.swaps(b.holdings, b.stocks.filter(s => s.ready), b.ex, pic.settings).filter(w => !r.moves.some(m => m.symbol === w.symbol)).map(x => ({ sell: x.symbol, from: x.accountName, amount_usd: usd(x.amount), buy: x.to, why: x.why, against: x.against })), ...theirs(b),
+        other_swaps: core.swaps(b.holdings, b.stocks.filter(s => s.ready), b.ex, pic.settings).filter(w => !r.moves.some(m => m.symbol === w.symbol)).map(x => ({ sell: x.symbol, from: x.accountName, amount_usd: usd(x.amount), buy: x.to || 'nothing yet, keep the cash', why: x.why, against: x.against })), ...theirs(b),
       };
     }),
     def('split_new_money', 'How the rules would split an amount of new money, and what is waiting and why.', { amount_usd: { ...N, description: 'Leave out to use their usual monthly amount.' } }, [], async i => {
