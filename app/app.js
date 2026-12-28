@@ -12,6 +12,7 @@ const money = (x, d = 0) => (x == null ? '–' : (x < 0 ? '−' : '') + '$' + Ma
 const price = x => (x == null ? '–' : x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const pct = (x, d = 0) => (x == null || !isFinite(x) ? '–' : (x * 100).toFixed(d) + '%');
 const signed = (x, d = 1) => (x == null || !isFinite(x) ? h`–` : h`<span class="num ${Math.abs(x) < 5e-5 ? '' : x < 0 ? 'down' : 'up'}">${Math.abs(x) < 5e-5 ? '' : x < 0 ? '−' : '+'}${(Math.abs(x) * 100).toFixed(d)}%</span>`);
+const big = (x, cur) => (x == null ? '–' : (x < 0 ? '−' : '') + '$' + (Math.abs(x) >= 1e12 ? (Math.abs(x) / 1e12).toFixed(2) + 'T' : Math.abs(x) >= 1e9 ? (Math.abs(x) / 1e9).toFixed(Math.abs(x) >= 1e11 ? 0 : 1) + 'B' : (Math.abs(x) / 1e6).toFixed(0) + 'M') + (cur && cur !== 'USD' ? ' ' + cur : ''));
 const safeUrl = u => { try { return new URL(u).protocol === 'https:' ? u : null; } catch { return null; } };
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
@@ -19,45 +20,19 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 const CHIPS = ['NVDA', 'AMD', 'AVGO', 'TSM', 'ASML', 'MU', 'SNDK', 'WDC', 'STX', 'INTC', 'QCOM', 'MRVL', 'LRCX', 'AMAT', 'KLAC', 'ARM', 'SMH', 'DRAM'];
 
 const S = {
-  accounts: [], quotes: new Map(), meta: new Map(), candles: new Map(), older: new Map(), watch: [], chipQuotes: [], rate: null,
+  accounts: [], quotes: new Map(), meta: new Map(), candles: new Map(), older: new Map(), records: new Map(), skips: {}, movesReady: false, watch: [], chipQuotes: [], rate: null,
   settings: { ...core.DEFAULTS }, outside: [], fundamentals: {}, scoop: null, savedLoaded: false,
-  open: null, ticket: null, sent: null, busy: {}, error: '', loadedAt: null, loading: true, budget: null, notes: [],
+  open: null, ticket: null, sent: null, busy: {}, error: '', loadedAt: null, loading: true, budget: null, notes: [], scan: null,
 };
 let api, sample, db, uid, stocks = [], ex = core.exposure([]), holdings = [], positions = [], cashUsd = 0;
 
 /* ---------- turning raw data into the picture ---------- */
 const usd = (v, cur) => (cur === 'CAD' ? (S.rate ? v / S.rate : null) : v);
-const lever = sym => core.readLeverage(sym, S.meta.get(sym)?.description);
-const underOf = l => l && (S.meta.get('under:' + l.under)?.symbol || l.under);
-
+const lever = sym => core.leverOf(S.meta, sym), underOf = l => l?.under;
 function compute() {
-  const agg = new Map(), notes = new Set(); holdings = []; cashUsd = 0;
-  const add = (symbol, qty, account, accountName, avg) => {
-    const q = S.quotes.get(symbol), v = q?.last != null ? usd(q.last * qty, q.currency) : null;
-    if (v == null) { notes.add(symbol); return; }
-    agg.set(symbol, (agg.get(symbol) || 0) + v);
-    if (account) holdings.push({ account, accountName, symbol, qty, value: v, avg, gain: avg > 0 ? q.last / avg - 1 : null });
-  };
-  for (const a of S.accounts) { cashUsd += a.bal?.cashUsd || 0; for (const p of a.pos || []) add(p.symbol, p.qty, a.id, a.name, p.avg); }
-  for (const o of S.outside) add(o.symbol, o.units, null);
-  S.notes = [...notes];
-  const theme = sym => { const l = lever(sym); return core.themeOf(sym, S.meta.get(sym), l ? core.themeOf(underOf(l), S.meta.get(underOf(l))) : null); };
-  positions = [...agg].map(([symbol, value]) => { const l = lever(symbol); return { symbol, value, lev: l?.lev, under: underOf(l), theme: theme(symbol) }; });
-  ex = core.exposure(positions, cashUsd);
-
-  const syms = [...new Set([...agg.keys(), ...S.watch.map(w => w.symbol)])];
-  stocks = syms.map(symbol => {
-    const l = lever(symbol), under = underOf(l), key = under || symbol, q = S.quotes.get(symbol), kq = S.quotes.get(key), c = S.candles.get(kq?.uuid);
-    if (!q) return null;
-    const ready = !!c, a = ready
-      ? core.analyze({ weekly: core.withLive(c.weekly, kq, WEEK), daily: core.withLive(c.daily, kq, DAY), quote: kq })
-      : { state: 'unknown', price: kq?.last, zone: null, inZone: false };
-    const k = core.KNOWN[symbol] || {}, f = S.fundamentals[key];
-    const share = ex.names.find(n => n.key === key)?.share || 0;
-    const due = f?.nextEarnings ? Math.round((Date.parse(f.nextEarnings + 'T12:00') - Date.now()) / DAY) : null;
-    return { symbol, name: S.meta.get(symbol)?.description, q, kq, lev: l?.lev, under, key, theme: theme(symbol), broad: k.broad, cash: theme(symbol) === 'Cash and T-bills',
-      a, ready, held: agg.get(symbol) || 0, share, cap: S.settings.capName, pe: l ? null : q.pe, fundamentals: f, earningsInDays: due };
-  }).filter(Boolean);
+  for (const [k, o] of S.older) if (!S.records.has(k)) S.records.set(k, core.summarize([core.history(o)]));
+  const p = core.buildPicture({ ...S, watch: S.watch.map(w => w.symbol) });
+  ({ stocks, holdings, positions, ex } = p); cashUsd = p.cash; S.notes = p.notes;
 }
 const find = sym => stocks.find(s => s.symbol === sym);
 
@@ -70,10 +45,11 @@ const freshLine = () => {
 };
 
 async function loadMeta(sym) {
-  if (!S.meta.has(sym) && !core.KNOWN[sym]) { const m = await api.meta(sym); if (m && m.symbol === sym) S.meta.set(sym, m); }
+  if (!S.meta.get(sym)?.sector && !core.KNOWN[sym]) { const m = await api.meta(sym); if (m && m.symbol === sym) S.meta.set(sym, m); }
   const l = lever(sym);
   // "2X MICRON" names a company, not a ticker, so look it up.
-  if (l?.under && !core.KNOWN[l.under] && !S.meta.has('under:' + l.under)) { const u = await api.meta(l.under); if (u) { S.meta.set('under:' + l.under, u); S.meta.set(u.symbol, u); } }
+  const name = l && core.readLeverage(sym, S.meta.get(sym)?.description).under;
+  if (name && !core.KNOWN[name] && !S.meta.has('under:' + name)) { const u = await api.meta(name); if (u) { S.meta.set('under:' + name, u); S.meta.set(u.symbol, u); } }
 }
 
 let running = false;
@@ -89,7 +65,8 @@ async function load() {
     if (r) S.rate = r.bal.equityCad / r.bal.equityUsd;
     try { S.watch = await api.watchlist(); for (const w of S.watch) if (!S.meta.has(w.symbol)) S.meta.set(w.symbol, { ...w }); } catch { /* the watchlist is optional */ }
     await loadPrices();
-    S.loadedAt = Date.now(); freshLine();
+    await loadRecords();
+    S.movesReady = true; S.loadedAt = Date.now(); freshLine();
   } catch (e) { S.error = explain(e); say(S.error, true); }
   S.loading = false; running = false; $('#refresh').disabled = false; compute(); render();
 }
@@ -113,6 +90,13 @@ async function loadPrices() {
     compute(); render();
   }
 }
+// "What to do now" only trusts a signal after checking how it did on that stock before.
+async function loadRecords() {
+  compute();
+  const need = core.needsRecord(stocks); let i = 0;
+  for (const k of need) { say(`Checking past signals, ${++i} of ${need.length}.`); await loadOlder(k); }
+  compute();
+}
 async function quotes(list) {
   const got = await api.quotes(list);
   for (const [k, v] of got) S.quotes.set(k, v);
@@ -129,7 +113,7 @@ async function connectSaved() {
     db = await claude.use('db'); const user = await claude.use('user');
     uid = user && (await user.id());
   } catch { db = null; }
-  if (!db || !uid) { db = null; const l = store.get('saved') || {}; Object.assign(S.settings, l.settings); S.outside = l.outside || []; S.fundamentals = l.fundamentals || {}; S.savedLoaded = true; return; }
+  if (!db || !uid) { db = null; const l = store.get('saved') || {}; Object.assign(S.settings, l.settings); S.outside = l.outside || []; S.fundamentals = l.fundamentals || {}; S.skips = l.skips || {}; S.savedLoaded = true; return; }
   await new Promise(done => {
     const t = setTimeout(done, 10000);
     db.collection('data/users/' + uid).onSnapshot(snap => {
@@ -140,6 +124,7 @@ async function connectSaved() {
         if (d.id === 'settings') S.settings = { ...core.DEFAULTS, ...v };
         else if (v.kind === 'outside') S.outside.push({ id: d.id, ...v });
         else if (v.kind === 'fundamentals') S.fundamentals[v.symbol] = v;
+        else if (v.kind === 'skips') S.skips = v.ids || {};
         else if (v.kind === 'scoop' && v.date === today()) S.scoop = v;
       }
       const first = !S.savedLoaded; S.savedLoaded = true; clearTimeout(t); done();
@@ -152,11 +137,12 @@ async function save(id, data) {
   if (id === 'settings') S.settings = { ...core.DEFAULTS, ...data };
   if (data.kind === 'outside') S.outside = [...S.outside.filter(o => o.id !== id), { id, ...data }];
   if (data.kind === 'fundamentals') S.fundamentals[data.symbol] = data;
-  store.set('saved', { settings: S.settings, outside: S.outside, fundamentals: S.fundamentals }); compute(); render();
+  keepLocal(); compute(); render();
 }
+const keepLocal = () => store.set('saved', { settings: S.settings, outside: S.outside, fundamentals: S.fundamentals, skips: S.skips });
 async function forget(id) {
   if (db) return db.doc(`data/users/${uid}/${id}`).delete();
-  S.outside = S.outside.filter(o => o.id !== id); store.set('saved', { settings: S.settings, outside: S.outside, fundamentals: S.fundamentals }); compute(); render();
+  S.outside = S.outside.filter(o => o.id !== id); keepLocal(); compute(); render();
 }
 
 /* ---------- views ---------- */
@@ -180,12 +166,26 @@ function themeBars() {
   <p class="key"><span><i class="cap"></i>Your ${pct(cap)} limit for one theme</span></p><p><small>Counts leverage, so the total can pass 100%. Broad and Nasdaq-100 funds also hold chip stocks, which this doesn’t split out, so real chip exposure is higher.</small></p>`;
 }
 
+function movesView() {
+  if (!S.movesReady) return h`<h1>${S.error ? 'No call today' : 'Working out what to do now'}</h1><p>${S.error ? 'Some prices couldn’t be read, so there is no recommendation. Refresh to try again.' : 'Reading prices and checking how each signal did before. Your holdings are below in the meantime.'}</p>`;
+  const r = core.nextMoves({ stocks, holdings, accounts: S.accounts, ex, settings: S.settings, skips: S.skips, today: today() }), wait = [...r.held].slice(0, 4);
+  return h`<h1>${r.headline}</h1>${r.reason ? h`<p>${r.reason}</p>` : ''}
+  <ol class="moves">${r.moves.map(m => h`<li class="panel"><h2>${m.title}</h2><p class="mute">${m.accountName}, near ${price(m.price)}</p><p>${m.why}</p><p><strong>Against:</strong> ${m.against}${m.tax ? ` ${m.tax}` : ''}</p><p>${m.change}</p>${m.record ? h`<p><small>${m.record}</small></p>` : ''}
+    <div class="row"><button class="main" data-do="ticket" data-s="${m.fund ? m.fund.symbol : m.symbol}" data-side="${m.fund ? 'sell' : m.side}" data-account="${m.account}" data-amount="${m.fund ? m.fund.amount : m.amount}" data-limit="${m.fund ? '' : m.price}" data-then="${m.fund ? m.symbol : m.then || ''}">Plan it</button><button data-do="skip" data-id="${m.id}">Skip for a week</button></div></li>`)}</ol>
+  <div class="two">${r.triggers.length ? h`<section><h3>What to watch for next</h3><ul>${r.triggers.map(t => h`<li>${t.text} That is ${pct(Math.abs(t.gap), 1)} away.</li>`)}</ul></section>` : ''}
+  ${wait.length ? h`<section><h3>Close, but not yet</h3><ul>${wait.map(x => h`<li><strong>${x.symbol}</strong>: ${x.why}</li>`)}</ul></section>` : ''}
+  ${r.monthly ? h`<section><h3>When your next ${money(S.settings.monthly)} arrives</h3><ul>${r.monthly.buys.map(b => h`<li>${money(b.amount)} into <strong>${b.symbol}</strong></li>`)}${r.monthly.parked > 1 ? h`<li>Keep ${money(r.monthly.parked)} in cash or a T-bill fund until something reaches its buy zone</li>` : ''}</ul></section>` : ''}</div>
+  <p><small>Worked out from your limits, prices and past signals, not from news. Trims use the limits in <a href="#setup">Setup</a>.</small>${r.skipped.length ? h` <button data-do="unskip">Show ${r.skipped.length} skipped</button>` : ''}</p>`;
+}
+
 function today_() {
   const lack = needData(); if (lack) return lack;
   const day = S.accounts.reduce((s, a) => s + (a.bal?.dayUsd || 0), 0), open = S.accounts.reduce((s, a) => s + (a.bal?.openUsd || 0), 0), eq = S.accounts.reduce((s, a) => s + (a.bal?.equityUsd || 0), 0);
   const lev = ex.multiple > 1.02, inz = stocks.filter(s => s.a.inZone && !s.cash), near = stocks.filter(s => !s.a.inZone && s.a.zone && !s.cash && s.a.toZone < 0 && s.a.toZone > -0.05);
   const pick = s => h`<li><strong>${s.symbol}</strong>${s.lev ? ` (from ${s.under})` : ''}: ${core.STATES[s.a.state].label.toLowerCase()}, zone ${price(s.a.zone[0])} to ${price(s.a.zone[1])}${s.lev ? ` on ${s.under}` : ''}</li>`;
-  return h`<h1>${lev ? `You own ${money(ex.owned)}. It moves like ${money(ex.gross)}.` : `You own ${money(ex.owned)}.`}</h1>
+  return h`${movesView()}
+  <h2 class="big">${lev ? `You own ${money(ex.owned)}, but it rises and falls like ${money(ex.gross)}` : `You own ${money(ex.owned)}`}</h2>
+  ${lev ? h`<p>Your leveraged funds multiply each day’s move. If everything they and your other holdings follow fell 1% in a day, you would lose about ${money(ex.gross * 0.01)}, not ${money(ex.owned * 0.01)}. Gains grow the same way.</p>` : ''}
   <p class="mute">All in US dollars${S.rate ? `, at ${S.rate.toFixed(3)} Canadian per US dollar` : ''}. ${S.outside.length ? 'Includes the holdings you added from outside Questrade.' : h`<a href="#setup">Add holdings kept elsewhere</a> to see the full picture.`}</p>
   <div class="split"><section>${namesBars()}</section>
   <dl class="figs panel"><div><dt>At Questrade</dt><dd>${money(eq)}</dd></div><div><dt>Questrade today</dt><dd class="${day < 0 ? 'down' : 'up'}">${money(day)}</dd></div><div><dt>Open gain or loss</dt><dd class="${open < 0 ? 'down' : 'up'}">${money(open)}</dd></div>
@@ -219,21 +219,28 @@ function scale(s) {
   return h`<span class="scale">${a.zone ? h`<i style="left:${at(a.zone[0])}%;width:${at(a.zone[1]) - at(a.zone[0])}%"></i>` : ''}<u style="left:${at(a.price)}%"></u><small>${a.state === 'downtrend' ? `No buy zone until ${price(a.flip.first)}` : zoneText(s)}</small></span>`;
 }
 
+const isCompany = s => !s.lev && !s.broad && !s.cash && !core.KNOWN[s.symbol]?.fund && s.theme !== 'Other funds';
+const coreLine = (pe, f) => `${pe > 0 ? `P/E ${pe.toFixed(0)}` : 'No P/E, not profitable'}${typeof f?.revenueGrowth === 'number' ? `, sales ${f.revenueGrowth < 0 ? 'down' : 'up'} ${pct(Math.abs(f.revenueGrowth))}` : ''}`;
+// Worth looking up again: never found, over 100 days old, or the company has reported since.
+const stale = f => !f || Date.now() - Date.parse(f.date) > 100 * DAY || (f.nextEarnings && f.nextEarnings < today()) || !('revenue' in f);
+const missing = () => stocks.filter(s => isCompany(s) && stale(s.fundamentals)).map(s => s.key);
+
 function stocks_() {
   const lack = needData(); if (lack) return lack;
   const list = stocks.filter(s => !s.cash).sort((x, y) => (y.a.inZone - x.a.inZone) || core.STATES[x.a.state].rank - core.STATES[y.a.state].rank || y.held - x.held);
   const n = list.filter(s => s.a.inZone).length;
   return h`<h1>${n ? `${n} of ${list.length} stocks ${n === 1 ? 'is' : 'are'} in a buy zone` : 'Nothing is in a buy zone right now'}</h1>
   <p class="mute">The black mark is today’s price and the blue band is the buy zone. Leveraged funds are judged by what they follow. Open a stock for the reasons on both sides.</p>
+  ${sample && missing().length ? h`<div class="row"><button data-do="funds" ${S.busy.funds ? new Html('disabled') : ''}>${S.busy.funds || `Look up sales and margins for ${missing().length} ${missing().length === 1 ? 'company' : 'companies'}`}</button><small>${S.busy.fundsError || 'Claude searches the web, a few companies at a time.'}</small></div>` : ''}
   <div class="cards">${list.map(s => h`<article class="card" id="s-${s.symbol.replace(/[^A-Za-z0-9]/g, '-')}"><button type="button" data-do="open" data-s="${s.symbol}" aria-expanded="${S.open === s.symbol}">
-    <span><b>${s.symbol}</b>${s.lev ? h`<br><small>${s.lev}x ${s.under}</small>` : ''}</span><span>${statusTag(s)}</span>${scale(s)}<span class="r num">${price(s.q.last)}<br>${signed(s.q.change)}</span></button>
+    <span><b>${s.symbol}</b>${s.lev ? h`<br><small>${s.lev}x ${s.under}</small>` : isCompany(s) ? h`<br><small>${coreLine(s.q.pe, s.fundamentals)}</small>` : ''}</span><span>${statusTag(s)}</span>${scale(s)}<span class="r num">${price(s.q.last)}<br>${signed(s.q.change)}</span></button>
     ${S.open === s.symbol ? detail(s) : ''}</article>`)}</div>`;
 }
 
 function detail(s) {
   const a = s.a, r = core.reasons(s), f = s.fundamentals, fc = core.fundamentalChecks(f), older = S.older.get(s.key), n = x => (typeof x === 'number' ? x : null);
   const tech = [['10-week average', price(a.fast)], ['40-week average', price(a.slow)], ['RSI, 14 days', a.rsi == null ? '–' : a.rsi.toFixed(0) + (a.rsi > 70 ? ' (hot)' : a.rsi < 30 ? ' (washed out)' : '')], ['Normal weekly swing', pct(a.atrPct, 1)], ['Below 52-week high', a.fromHigh == null ? '–' : pct(-a.fromHigh)], ['Volume against normal', s.q.volume && s.q.avgVolume ? pct(s.q.volume / s.q.avgVolume) : '–']];
-  const biz = s.lev || s.broad || core.KNOWN[s.symbol]?.fund ? null : [['P/E', s.q.pe > 0 ? s.q.pe.toFixed(1) : '–'], ['Earnings per share', price(s.q.eps)], ['Sales growth', pct(n(f?.revenueGrowth))], ['Operating margin', pct(n(f?.operatingMargin))], ['Net debt to EBITDA', n(f?.netDebtToEbitda) == null ? '–' : f.netDebtToEbitda.toFixed(1)], ['Next earnings', f?.nextEarnings || '–']];
+  const biz = !isCompany(s) ? null : [['P/E', s.q.pe > 0 ? s.q.pe.toFixed(1) : 'None, not profitable'], ['Earnings per share', price(s.q.eps)], ['Sales, last 12 months', big(n(f?.revenue), f?.currency)], ['Sales growth on a year ago', pct(n(f?.revenueGrowth))], ['Operating margin', pct(n(f?.operatingMargin))], ['Net debt to EBITDA', n(f?.netDebtToEbitda) == null ? '–' : f.netDebtToEbitda.toFixed(1)], ['Next earnings', f?.nextEarnings || '–']];
   const tab = rows => h`<table>${rows.map(([k, v]) => h`<tr><td class="mute">${k}</td><td class="r">${v}</td></tr>`)}</table>`;
   const zp = s.lev && a.zone ? a.zone.map(z => core.leveragedPrice(s.q.last, s.lev, a.price, z)).sort((x, y) => x - y) : null;
   return h`<div class="detail"><p>${s.name || ''}</p><p><strong>${zoneText(s)}${s.lev && a.zone ? ` on ${s.under}` : ''}.</strong> ${zp ? `That is roughly ${price(zp[0])} to ${price(zp[1])} on ${s.symbol} if it got there today. The estimate drifts each day.` : ''}
@@ -243,7 +250,7 @@ function detail(s) {
   <section><h3>Technicals${s.lev ? ` for ${s.under}` : ''}</h3>${tab(tech)}</section>
   <section><h3>The business</h3>${biz ? h`${tab(biz)}${fc?.of ? h`<ul>${fc.checks.map(c => h`<li>${c.ok ? 'Pass' : 'Fail'}: ${c.text}</li>`)}</ul>` : ''}
     ${f ? h`<p><small>${f.period ? f.period + '. ' : ''}Found by Claude on the web ${f.date}. ${(f.sources || []).filter(safeUrl).slice(0, 3).map((u, i) => h`<a href="${u}">Source ${i + 1}</a> `)}</small></p>` : ''}
-    ${sample ? h`<div class="row"><button data-do="fund" data-s="${s.key}" ${S.busy['f' + s.key] === true ? new Html('disabled') : ''}>${S.busy['f' + s.key] === true ? 'Searching' : f ? 'Update from the web' : 'Look up sales, margins and debt'}</button>${typeof S.busy['f' + s.key] === 'string' ? h`<span class="stop">${S.busy['f' + s.key]}</span>` : ''}</div>` : ''}` : h`<p>This is a fund, so there are no company accounts to check.${s.lev ? ` Look at ${s.under} instead.` : ''}</p>`}</section></div>
+    ${sample ? h`<div class="row"><button data-do="fund" data-s="${s.key}" ${S.busy['f' + s.key] === true ? new Html('disabled') : ''}>${S.busy['f' + s.key] === true ? 'Searching' : f ? 'Update from the web' : 'Look up sales and margins'}</button>${typeof S.busy['f' + s.key] === 'string' ? h`<span class="stop">${S.busy['f' + s.key]}</span>` : ''}</div>` : ''}` : h`<p>This is a fund, so there are no company accounts to check.${s.lev ? ` Look at ${s.under} instead.` : ''}</p>`}</section></div>
   ${older ? ruleTable([core.history(older)], s.key, s) : ''}
   <div class="row"><button class="main" data-do="ticket" data-s="${s.symbol}" data-side="buy">Plan a buy</button>${s.held > 0 && holdings.some(x => x.symbol === s.symbol) ? h`<button data-do="ticket" data-s="${s.symbol}" data-side="sell">Plan a sale</button>` : ''}</div></div>`;
 }
@@ -266,6 +273,19 @@ function rules_() {
   <h2>The rules</h2><table><tbody>${[['Pullback in an uptrend', 'Price above the 40-week average, at or below the 10-week average, with the 10-week above the 40-week.'], ['Uptrend', 'Price above both averages, 10-week above 40-week.'], ['Stretched', 'An uptrend, but more than two normal weekly swings above the 10-week average.'], ['Trying to turn', 'Price back above one average while the other still points down.'], ['Downtrend', 'Price below both averages. No buy zone is shown, only the prices that would change the view.'], ['Buy zone', 'About one normal weekly swing deep, starting near the 10-week average and never reaching below the 40-week. A recent low that held can raise its floor.']].map(([k, v]) => h`<tr><td><strong>${k}</strong></td><td>${v}</td></tr>`)}</tbody></table>`;
 }
 
+function scanView() {
+  const x = S.scan, head = h`<h2>Look beyond your list</h2>`;
+  const btn = h`<div class="row"><button class="${x ? '' : 'main'}" data-do="scan" ${S.busy.scan || S.loading ? new Html('disabled') : ''}>${S.busy.scan || (x ? 'Scan again' : 'Scan the S&P 500')}</button>${S.busy.scanError ? h`<span class="stop">${S.busy.scanError}</span>` : x ? '' : h`<small>Takes about two minutes because of Questrade’s limit.</small>`}</div>`;
+  if (!x) return h`${head}<p>Checks about 500 large US companies you don’t own for a fair P/E, a modest dip and a confirmed uptrend. It favours industries you own little of.</p>${btn}`;
+  return h`${head}<p>${x.priced} companies checked, ${x.passed} passed on P/E and size of dip, the ${x.charted} largest across industries were charted, and ${x.inZone} ${x.inZone === 1 ? 'is' : 'are'} in a buy zone.${x.inZone > x.items.length ? ` Showing ${x.items.length}.` : ''}</p>
+  ${x.items.length ? h`<div class="two" id="finds">${x.items.map(i => { const f = S.fundamentals[i.symbol], fc = core.fundamentalChecks(f), no = core.reasons({ a: i.a, theme: i.theme, pe: i.pe, fundamentals: f, symbol: i.symbol, share: 0, cap: 1 }).no, busy = S.busy['f' + i.symbol], mine = ex.themes.find(t => t.theme === i.theme)?.share || 0;
+    return h`<div class="idea"><div><h3>${i.symbol}, ${i.name}</h3><p><small>${i.theme}, ${mine < 0.005 ? 'which you own none of directly' : `${pct(mine)} of your money now`}</small></p>
+    <p>${core.STATES[i.a.state].label}, ${pct(i.below)} below its high. Price ${price(i.quote.last)}, buy zone ${price(i.a.zone[0])} to ${price(i.a.zone[1])}. ${coreLine(i.pe, f)}.${typeof f?.revenue === 'number' ? ` Sales of ${big(f.revenue, f.currency)} in the last 12 months.` : ''}${fc?.of ? ` Passes ${fc.passed} of ${fc.of} business checks.` : ''}</p>
+    <p><strong>Against:</strong> ${no[0]}</p>${f ? h`<p><small>${f.period ? f.period + '. ' : ''}${f.sources.filter(safeUrl).map((u, n) => h`<a href="${u}">Source ${n + 1}</a> `)}</small></p>` : ''}${typeof busy === 'string' ? h`<p class="stop">${busy}</p>` : ''}</div>
+    <div class="row" style="margin:0;flex-direction:column;align-items:stretch"><button data-do="ticket" data-s="${i.symbol}" data-side="buy" data-limit="${i.a.zone[1]}">Plan it</button>${sample && stale(f) ? h`<button data-do="fund" data-s="${i.symbol}" ${busy === true ? new Html('disabled') : ''}>${busy === true ? 'Searching' : 'Get sales'}</button>` : ''}</div></div>`; })}</div>` : h`<p>None are in a buy zone today. That happens in weak or very strong markets.</p>`}
+  <p><small>This is a filter, not a pick. A low P/E can mean trouble the price already knows about, so read the news first. Smaller companies aren’t covered.</small></p>${btn}`;
+}
+
 function ideas_() {
   const lack = needData(); if (lack) return lack;
   const b = S.budget ?? S.settings.monthly ?? 0, ready = stocks.filter(s => s.ready || s.broad), m = core.newMoney(b, ready, ex, S.settings), sw = core.swaps(holdings, stocks.filter(s => s.ready), ex, S.settings);
@@ -273,6 +293,7 @@ function ideas_() {
   <div class="two"><section><h2>New money</h2><label>Amount to invest, in US dollars<input id="budget" inputmode="decimal" value="${b || ''}" placeholder="For example 1000"></label>
   <div id="newmoney">${newMoneyList(m, b)}</div></section>
   <section><h2>Swaps</h2>${sw.length ? sw.map(w => h`<div class="idea"><div><h3>Sell ${money(w.amount)} of ${w.symbol}, buy ${w.to}</h3><p><small>${w.accountName}${w.part < 0.99 ? `, about ${pct(w.part)} of the position` : ''}</small></p><p>${w.why}</p><p>${w.to}: ${w.toWhy.charAt(0).toLowerCase() + w.toWhy.slice(1)}.</p><ul>${w.against.map(x => h`<li>${x}</li>`)}</ul></div><button data-do="ticket" data-s="${w.symbol}" data-side="sell" data-account="${w.account}" data-amount="${w.amount}" data-then="${w.to}">Plan it</button></div>`) : h`<p>No swap stands out. That is the usual answer.</p>`}</section></div>
+  <section>${scanView()}</section>
   <p><small>Limits used: ${pct(S.settings.capName)} in one stock, ${pct(S.settings.capTheme)} in one theme, ${pct(S.settings.coreShare)} of new money to a broad fund first. <a href="#setup">Change them</a></small></p>`;
 }
 const newMoneyList = (m, b) => (!(b > 0) ? h`<p>Enter an amount to see a split.</p>` : h`${m.buys.map(x => h`<div class="idea"><div><h3>${money(x.amount)} into ${x.symbol}</h3><p>${x.why}${x.limit ? ` Limit at or below ${price(x.limit)}.` : ''}</p></div><button data-do="ticket" data-s="${x.symbol}" data-side="buy" data-amount="${x.amount}" data-limit="${x.limit || ''}">Plan it</button></div>`)}
@@ -304,7 +325,7 @@ function preview() {
   if (!o.symbol) return h`<h2 style="margin-top:0">Before and after</h2><p>Choose a stock to see what this trade does to your exposure.</p>`;
   if (!o.q) return h`<h2 style="margin-top:0">Before and after</h2><p>${S.busy.lookup === o.symbol ? `Looking up ${o.symbol}.` : `Questrade has no price for ${o.symbol}. Check the ticker.`}</p>`;
   const cur = o.q.currency, c = core.checkOrder(o, { heldQty: acct?.pos.find(p => p.symbol === o.symbol)?.qty || 0, cash: acct?.bal?.cash[cur], currency: cur, open: o.q.isOpen, state: s?.a.state });
-  const value = usd(c.cost, cur) || 0, l = lever(o.symbol), under = underOf(l), theme = s?.theme || core.themeOf(o.symbol, S.meta.get(o.symbol), l ? core.themeOf(under, S.meta.get(under)) : null);
+  const value = usd(c.cost, cur) || 0, l = lever(o.symbol), under = underOf(l), theme = s?.theme || core.themeFor(S.meta, o.symbol);
   const next = core.applyTrade(positions, cashUsd, { symbol: o.symbol, side: o.side, value, lev: l?.lev, under, theme }), after = core.exposure(next.positions, Math.max(0, next.cash)), key = under || o.symbol;
   const sh = (e, f, k) => e[f].find(x => (x.key || x.theme) === k)?.share || 0, set = S.settings;
   const rows = [[`${key}, with leverage`, sh(ex, 'names', key), sh(after, 'names', key), core.isBasket(key) ? 9 : set.capName], [theme, sh(ex, 'themes', theme), sh(after, 'themes', theme), ['Broad market', 'Cash and T-bills'].includes(theme) ? 9 : set.capTheme], ['Leveraged funds', ex.leveragedShare, after.leveragedShare, set.capLeveraged]];
@@ -388,10 +409,30 @@ async function loadOlder(key) {
   try { S.older.set(key, core.withLive(core.mergeCandles(await api.older(q.uuid), c.weekly), q, WEEK)); S.busy['o' + key] = false; } catch { S.busy['o' + key] = 'fail'; }
   render();
 }
+const searchError = e => (e?.code === 'rate_limited' ? 'You’ve hit your Claude limit for now. Try again later.' : e?.message?.slice(0, 120) || 'The search didn’t work. Try again.');
+// Finds the core business numbers for up to four companies. Saves only those that came with a source.
+async function lookUp(syms) {
+  const nameOf = s => S.meta.get(s)?.description || S.scan?.items.find(i => i.symbol === s)?.name || '';
+  const r = await sample.json(`Search the web for the latest reported results of ${syms.length === 1 ? 'this company' : 'each of these companies'}: ${syms.map(s => `${s}${nameOf(s) ? ` (${nameOf(s)})` : ''}`).join(', ')}. Today is ${today()}. Reply with JSON only:
+{"items": [{"symbol": the ticker exactly as given, "revenue": total for the last 12 months as a plain number, "currency": its 3-letter code, "revenueGrowth": year over year growth of the latest quarter as a fraction, "operatingMargin": latest quarter as a fraction, "freeCashFlow": last 12 months as a plain number, "netDebtToEbitda": number, negative if it has net cash, "nextEarnings": "YYYY-MM-DD" or null, "period": "which quarter these come from, under 12 words", "sources": [up to 3 https URLs you used]}]}
+Use null for anything you did not find in a source. Never estimate.`, { webSearch: true });
+  const n = x => (typeof x === 'number' && isFinite(x) ? x : null), saved = [];
+  for (const i of Array.isArray(r?.items) ? r.items : []) {
+    if (!syms.includes(i?.symbol) || saved.includes(i.symbol)) continue;
+    const day = String(i.nextEarnings || ''), sources = (Array.isArray(i.sources) ? i.sources : []).filter(safeUrl).slice(0, 3);
+    if (!sources.length) continue;
+    const v = { kind: 'fundamentals', symbol: i.symbol, date: today(), revenue: n(i.revenue), currency: /^[A-Z]{3}$/.test(i.currency) ? i.currency : 'USD', revenueGrowth: n(i.revenueGrowth), operatingMargin: n(i.operatingMargin), freeCashFlow: n(i.freeCashFlow), netDebtToEbitda: n(i.netDebtToEbitda), nextEarnings: /^\d{4}-\d\d-\d\d$/.test(day) && day >= today() ? day : null, period: String(i.period || '').slice(0, 90), sources };
+    S.fundamentals[i.symbol] = v; saved.push(i.symbol);
+    await save('fund-' + i.symbol.replace(/[^A-Za-z0-9]/g, '-'), v).catch(() => {});
+  }
+  return saved;
+}
 const ACT = {
   open(d) { S.open = S.open === d.s ? null : d.s; render(true); if (S.open) loadOlder(find(S.open).key); },
   async allrules() { S.busy.rules = true; render(true); for (const k of new Set(stocks.filter(s => !s.cash && s.ready).map(s => s.key))) await loadOlder(k); S.busy.rules = false; render(true); },
   ticket(d) {
+    const hit = S.scan?.items.find(i => i.symbol === d.s);
+    if (hit && !S.quotes.has(d.s)) { S.quotes.set(d.s, hit.quote); S.meta.set(d.s, { symbol: d.s, description: hit.name, sector: hit.theme, industry: hit.theme === 'Chips and memory' ? 'Semiconductors' : '' }); }
     const s = find(d.s), t = blank();
     Object.assign(t, { symbol: d.s, side: d.side, then: d.then || '' });
     const from = holdings.find(x => x.symbol === d.s); t.accountId = d.account || (d.side === 'sell' && from ? from.account : t.accountId);
@@ -399,6 +440,8 @@ const ACT = {
     t.limitPrice = (d.limit ? Math.min(+d.limit, q.last) : z)?.toFixed(2) || '';
     // Amounts elsewhere are in US dollars; the ticket uses the stock's own currency.
     if (d.amount) t.amount = (d.amount * (q?.currency === 'CAD' ? S.rate || 1 : 1)).toFixed(0);
+    // Too few shares for a limit order to size well: use part shares, which need a market order.
+    if (d.amount && +t.amount / (num(t.limitPrice) || q?.last || 1) < 3) t.type = 'market';
     S.ticket = t; S.sent = null; S.busy.confirm = false; S.busy.sendError = '';
     if (view() === 'trade') render(true); else location.hash = 'trade';
   },
@@ -419,20 +462,47 @@ const ACT = {
     S.busy.send = S.busy.confirm = false; render(true);
   },
   async check() { try { const r = await api.instruction(S.sent.id); S.sent.status = r?.status || S.sent.status; S.busy.sendError = ''; } catch (e) { S.busy.sendError = explain(e); } render(true); },
+  async skip(d) {
+    const u = new Date(Date.now() + 6 * DAY), until = `${u.getFullYear()}-${String(u.getMonth() + 1).padStart(2, '0')}-${String(u.getDate()).padStart(2, '0')}`;
+    S.skips = { ...Object.fromEntries(Object.entries(S.skips).filter(([, v]) => v >= today())), [d.id]: until }; render(true);
+    try { await save('skips', { kind: 'skips', ids: S.skips }); } catch { say('That skip didn’t save, so it may come back after a refresh.', true); }
+  },
+  async unskip() { S.skips = {}; render(true); try { await save('skips', { kind: 'skips', ids: {} }); } catch { say('That didn’t save. Try again.', true); } },
   another() { S.sent = null; S.ticket = null; S.busy.sendError = ''; render(true); },
   drop(d) { forget(d.id).catch(() => say('That couldn’t be removed. Try again.', true)); },
   async fund(d) {
     const k = 'f' + d.s; S.busy[k] = true; render(true);
-    try {
-      const r = await sample.json(`Search the web for the latest reported results of the company with US or Canadian ticker ${d.s}${S.meta.get(d.s)?.description ? ` (${S.meta.get(d.s).description})` : ''}. Today is ${today()}. Reply with JSON only:
-{"revenueGrowth": year over year growth of the latest quarter as a fraction, "operatingMargin": latest quarter as a fraction, "freeCashFlow": last 12 months in dollars, "netDebtToEbitda": number, negative if it has net cash, "nextEarnings": "YYYY-MM-DD" or null, "period": "which quarter these come from, under 12 words", "sources": [up to 3 https URLs you used]}
-Use null for anything you did not find in a source. Never estimate.`, { webSearch: true });
-      const n = x => (typeof x === 'number' && isFinite(x) ? x : null), day = String(r?.nextEarnings || '');
-      const v = { kind: 'fundamentals', symbol: d.s, date: today(), revenueGrowth: n(r?.revenueGrowth), operatingMargin: n(r?.operatingMargin), freeCashFlow: n(r?.freeCashFlow), netDebtToEbitda: n(r?.netDebtToEbitda), nextEarnings: /^\d{4}-\d\d-\d\d$/.test(day) && day >= today() ? day : null, period: String(r?.period || '').slice(0, 90), sources: (Array.isArray(r?.sources) ? r.sources : []).filter(safeUrl).slice(0, 3) };
-      if (!v.sources.length) throw { message: 'No source was found, so nothing was saved.' };
-      S.busy[k] = false; S.fundamentals[d.s] = v; await save('fund-' + d.s.replace(/[^A-Za-z0-9]/g, '-'), v).catch(() => {});
-    } catch (e) { S.busy[k] = e?.code === 'rate_limited' ? 'You’ve hit your Claude limit for now.' : e?.message?.slice(0, 120) || 'The search didn’t work. Try again.'; }
+    try { const got = await lookUp([d.s]); S.busy[k] = got.length ? false : 'No source was found, so nothing was saved.'; } catch (e) { S.busy[k] = searchError(e); }
     compute(); render(true);
+  },
+  async funds() {
+    const all = missing(); let done = 0; S.busy.fundsError = '';
+    try {
+      for (let i = 0; i < all.length; i += 4) {
+        S.busy.funds = `Searching, ${Math.min(i + 4, all.length)} of ${all.length}`; render(true);
+        done += (await lookUp(all.slice(i, i + 4))).length; compute();
+      }
+      if (done < all.length) S.busy.fundsError = `Found ${done} of ${all.length}. The rest had no clear source.`;
+    } catch (e) { S.busy.fundsError = searchError(e); }
+    S.busy.funds = ''; compute(); render(true);
+  },
+  async scan() {
+    if (S.busy.scan) return;
+    const step = t => { S.busy.scan = t; render(); }; S.busy.scanError = ''; S.scan = null; step('Reading the list');
+    try {
+      const res = await fetch('sp500.json'); if (!res.ok) throw { message: 'The company list didn’t load. Refresh and try again.' };
+      const list = await res.json(), own = new Set([...stocks.map(s => s.symbol), ...stocks.map(s => s.key)]);
+      const q = await api.quotes(list.map(c => c.s), (i, n) => step(`Reading prices, ${i} of ${n}`));
+      const first = core.screen(list, q, ex, own, S.settings), charted = [];
+      for (const p of first.picks) {
+        step(`Reading charts, ${charted.length + 1} of ${first.picks.length}`);
+        const quote = q.get(p.symbol); let weekly;
+        try { weekly = await api.weekly(quote.uuid); } catch (e) { if (e?.code !== 'tool_error') throw e; weekly = []; }
+        charted.push({ ...p, quote, weekly, a: core.analyze({ weekly: core.withLive(weekly, quote, WEEK), quote }) });
+      }
+      S.scan = { at: Date.now(), listed: list.length, priced: first.priced, passed: first.passed, charted: charted.length, inZone: charted.filter(c => ['pullback', 'uptrend'].includes(c.a.state) && c.a.inZone).length, items: core.finds(charted, ex) };
+    } catch (e) { S.busy.scanError = explain(e); }
+    S.busy.scan = ''; render(true);
   },
   async scoop() {
     const mine = core.movers(stocks.filter(s => !s.cash).map(s => s.q)), all = [...new Map([...mine, ...core.movers(S.chipQuotes.filter(q => !mine.some(m => m.symbol === q.symbol)))].map(q => [q.symbol, q])).values()];
@@ -449,7 +519,7 @@ Leave out any ticker where you found no specific reason in a source. Never guess
   },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b && !b.disabled) ACT[b.dataset.do](b.dataset); });
-$('#refresh').addEventListener('click', () => { if (api) load(); else boot(); });
+$('#refresh').addEventListener('click', () => { S.movesReady = false; if (api) load(); else boot(); });
 
 let look;
 document.addEventListener('input', e => {

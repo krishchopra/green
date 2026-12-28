@@ -108,6 +108,7 @@ export function analyze({ weekly, daily = [], quote = {} }) {
   const high = quote.high52, low = quote.low52;
   return {
     ...a,
+    before: classify(weekly, weekly.length - 1).state, // the state one finished week ago
     inZone: inZone(a),
     rsi: rsi(daily.map(x => x.close)),
     atrPct: a.range ? a.range / a.price : null,
@@ -160,7 +161,8 @@ export function themeOf(symbol, meta = {}, underMeta) {
   if (/T-BILL|TREASURY BILL|0-3 MONTH|HIGH INTEREST SAVINGS/.test(d)) return 'Cash and T-bills';
   if (/NASDAQ[- ]?100/.test(d)) return 'Nasdaq-100';
   if (/S&P 500|TOTAL (STOCK|WORLD|INTL)|ALL-EQUITY|ALL EQUITY|MSCI WORLD/.test(d)) return 'Broad market';
-  return meta.sector && meta.sector !== 'Undefined' ? meta.sector : 'Other funds';
+  // Questrade writes CommunicationServices; the scan list writes Communication Services.
+  return meta.sector && meta.sector !== 'Undefined' ? meta.sector.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^Healthcare$/, 'Health Care') : 'Other funds';
 }
 
 // A fund's price if the thing it follows moved to `target` in one step. Drifts over days: daily resets compound.
@@ -322,9 +324,10 @@ export function newMoney(budget, stocks, ex, set = DEFAULTS) {
 export const isRegistered = name => /TFSA|RRSP|FHSA|RESP|RRIF|LIRA|LRSP|RDSP/i.test(name || '');
 
 // holdings: [{account, accountName, symbol, value, gain (fraction)}], one row per account.
-export function swaps(holdings, stocks, ex, set = DEFAULTS) {
+// `avoid` holds symbols that must not be suggested as the thing to buy.
+export function swaps(holdings, stocks, ex, set = DEFAULTS, avoid = new Set()) {
   const by = new Map(stocks.map(s => [s.symbol, s])), out = [];
-  const good = stocks.filter(s => !s.broad && !s.cash && !blocked(s, ex, set)).sort((a, b) => STATES[a.a.state].rank - STATES[b.a.state].rank);
+  const good = stocks.filter(s => !s.broad && !s.cash && !avoid.has(s.symbol) && !blocked(s, ex, set)).sort((a, b) => STATES[a.a.state].rank - STATES[b.a.state].rank);
   const broad = stocks.filter(s => s.broad).sort((a, b) => (a.held || 0) - (b.held || 0));
   // Leveraged funds go first, so trimming one counts before suggesting a sale of the plain stock too.
   const order = [...holdings].sort((a, b) => Math.abs(by.get(b.symbol)?.lev || 1) - Math.abs(by.get(a.symbol)?.lev || 1) || b.value - a.value);
@@ -335,11 +338,11 @@ export function swaps(holdings, stocks, ex, set = DEFAULTS) {
     const s = by.get(h.symbol);
     if (!s || s.cash || s.broad || !(h.value > 0)) continue;
     const key = s.under || s.symbol, m = Math.abs(s.lev || 1), nameOver = over.get(key) || 0, name = ex.names.find(n => n.key === key);
-    let why, part = 0.5;
+    let why, part = 0.5, kind = 'trend';
     if (s.lev && ['downtrend', 'turning', 'stretched'].includes(s.a.state)) why = `${s.symbol} multiplies ${s.under}, which is ${{ downtrend: 'in a downtrend', turning: 'trying to turn', stretched: 'stretched' }[s.a.state]}. Daily resets eat into it when prices swing back and forth.`;
     else if (!s.lev && s.a.state === 'downtrend') why = `${s.symbol} is below both its averages.`;
-    else if (nameOver > ex.owned * 0.005) { part = Math.min(1, nameOver / m / h.value); why = `${Math.round(name.share * 100)}% of your money rides on ${key}, over your ${Math.round(set.capName * 100)}% limit.`; }
-    else if (s.lev && levOver > ex.owned * 0.005) { part = Math.min(1, levOver / h.value); why = `Leveraged funds are ${levShare}% of your money, over your ${Math.round(set.capLeveraged * 100)}% limit.`; }
+    else if (nameOver > ex.owned * 0.005) { kind = 'limit'; part = Math.min(1, nameOver / m / h.value); why = `${Math.round(name.share * 100)}% of your money rides on ${key}, over your ${Math.round(set.capName * 100)}% limit.`; }
+    else if (s.lev && levOver > ex.owned * 0.005) { kind = 'leverage'; part = Math.min(1, levOver / h.value); why = `Leveraged funds are ${levShare}% of your money, over your ${Math.round(set.capLeveraged * 100)}% limit.`; }
     else continue;
     const to = good.find(g => g.symbol !== key && g.symbol !== s.symbol && home(g.symbol) === home(s.symbol)) || broad.find(b => home(b.symbol) === home(s.symbol));
     if (!to) continue;
@@ -351,7 +354,7 @@ export function swaps(holdings, stocks, ex, set = DEFAULTS) {
     const reg = isRegistered(h.accountName);
     if (h.gain < 0) against.push(reg ? 'A loss inside a registered account can’t be claimed on your taxes.' : 'If you or a registered account of yours buys it back within 30 days, the loss can’t be claimed (superficial loss rule).');
     else if (!reg) against.push('Selling at a gain in this account is taxable.');
-    out.push({ ...h, part, amount: h.value * part, to: to.symbol, toWhy: to.broad ? 'No stock on your list is in its buy zone with room, so a broad fund' : `${STATES[to.a.state].label}, inside its buy zone`, why, against, priority: Math.abs(s.lev || 1) * h.value * part });
+    out.push({ ...h, kind, key, part, amount: h.value * part, to: to.symbol, toWhy: to.broad ? 'No stock on your list is in its buy zone with room, so a broad fund' : `${STATES[to.a.state].label}, inside its buy zone`, why, against, priority: Math.abs(s.lev || 1) * h.value * part });
   }
   return out.sort((a, b) => b.priority - a.priority).slice(0, 6);
 }
@@ -391,4 +394,155 @@ export function applyTrade(positions, cash, t) {
 /* ---------- movers ---------- */
 export function movers(quotes, n = 6) {
   return quotes.filter(q => isFinite(q.change)).sort((a, b) => Math.abs(b.change) - Math.abs(a.change)).slice(0, n);
+}
+
+/* ---------- opportunity scan ---------- */
+export const SCAN = { maxPe: 40, minBelowHigh: 0.03, maxBelowHigh: 0.3, minAboveLow: 0.1, minCap: 10e9, chart: 30, show: 8 };
+
+const themeShare = (ex, theme) => Math.max(0, ex.themes.find(t => t.theme === theme)?.share || 0);
+
+// First pass, on quotes alone, because reading a chart costs a request each. Largest companies first within a theme,
+// themes you own least of first, taking turns so one theme can't fill the list.
+export function screen(list, quotes, ex, own, set = DEFAULTS, k = SCAN) {
+  const by = new Map(); let priced = 0, passed = 0;
+  for (const c of list) {
+    const q = quotes.get(c.s);
+    if (!(q?.last > 0)) continue;
+    priced++;
+    if (own.has(c.s) || themeShare(ex, c.theme) >= set.capTheme) continue;
+    const below = 1 - q.last / q.high52, above = q.last / q.low52 - 1, cap = q.last * q.shares;
+    if (!(q.pe > 0 && q.pe <= k.maxPe && below >= k.minBelowHigh && below <= k.maxBelowHigh && above >= k.minAboveLow && cap >= k.minCap)) continue;
+    passed++;
+    if (!by.has(c.theme)) by.set(c.theme, []);
+    by.get(c.theme).push({ symbol: c.s, name: c.n, theme: c.theme, below, cap, pe: q.pe });
+  }
+  const themes = [...by].sort((a, b) => themeShare(ex, a[0]) - themeShare(ex, b[0])).map(([, v]) => v.sort((a, b) => b.cap - a.cap));
+  const picks = [];
+  for (let i = 0; picks.length < k.chart && themes.some(t => t[i]); i++) for (const t of themes) if (t[i] && picks.length < k.chart) picks.push(t[i]);
+  return { priced, passed, picks };
+}
+
+// Second pass: the same trend and buy zone rule as every other stock. Only confirmed uptrends inside their zone.
+export function finds(charted, ex, k = SCAN) {
+  return charted.filter(c => ['pullback', 'uptrend'].includes(c.a.state) && c.a.inZone)
+    .sort((x, y) => themeShare(ex, x.theme) - themeShare(ex, y.theme) || STATES[x.a.state].rank - STATES[y.a.state].rank || x.pe - y.pe).slice(0, k.show);
+}
+
+/* ---------- putting the whole picture together ---------- */
+// Turns raw broker data into stocks, holdings and exposure. The dashboard and the texting agent both start here.
+// accounts: [{id, name, pos: [{symbol, qty, avg}], bal: {cashUsd, cash: {USD, CAD}}}], outside: [{symbol, units}], watch: [symbol],
+// quotes, meta, candles (by quote uuid: {weekly, daily}) and records (by symbol, from summarize) are Maps. rate is Canadian per US dollar.
+const WEEK_MS = 7 * 864e5, DAY_MS = 864e5;
+export const leverOf = (meta, sym) => { const l = readLeverage(sym, meta.get(sym)?.description); return l && { lev: l.lev, under: l.under && (meta.get('under:' + l.under)?.symbol || l.under) }; };
+export function themeFor(meta, sym) { const l = leverOf(meta, sym); return themeOf(sym, meta.get(sym), l?.under ? themeOf(l.under, meta.get(l.under)) : null); }
+
+export function buildPicture({ accounts = [], outside = [], watch = [], quotes, meta, candles, records = new Map(), fundamentals = {}, rate, settings = DEFAULTS, now = Date.now() }) {
+  const usd = (v, cur) => (cur === 'CAD' ? (rate ? v / rate : null) : v), agg = new Map(), notes = new Set(), holdings = [];
+  let cash = 0;
+  const add = (symbol, qty, a, avg) => {
+    const q = quotes.get(symbol), v = q?.last != null ? usd(q.last * qty, q.currency) : null;
+    if (v == null) { notes.add(symbol); return; }
+    agg.set(symbol, (agg.get(symbol) || 0) + v);
+    if (a) holdings.push({ account: a.id, accountName: a.name, symbol, qty, value: v, avg, gain: avg > 0 ? q.last / avg - 1 : null });
+  };
+  for (const a of accounts) { cash += a.bal?.cashUsd || 0; for (const p of a.pos || []) add(p.symbol, p.qty, a, p.avg); }
+  for (const o of outside) add(o.symbol, o.units, null);
+  const positions = [...agg].map(([symbol, value]) => { const l = leverOf(meta, symbol); return { symbol, value, lev: l?.lev, under: l?.under, theme: themeFor(meta, symbol) }; });
+  const ex = exposure(positions, cash);
+  const stocks = [...new Set([...agg.keys(), ...watch])].map(symbol => {
+    const l = leverOf(meta, symbol), under = l?.under, key = under || symbol, q = quotes.get(symbol), kq = quotes.get(key), c = candles.get(kq?.uuid), theme = themeFor(meta, symbol);
+    if (!q) return null;
+    const a = c ? analyze({ weekly: withLive(c.weekly, kq, WEEK_MS), daily: withLive(c.daily, kq, DAY_MS), quote: kq }) : { state: 'unknown', price: kq?.last, zone: null, inZone: false };
+    const f = fundamentals[key];
+    return { symbol, name: meta.get(symbol)?.description, q, kq, lev: l?.lev, under, key, theme, broad: KNOWN[symbol]?.broad, cash: theme === 'Cash and T-bills', a, ready: !!c,
+      held: agg.get(symbol) || 0, share: ex.names.find(n => n.key === key)?.share || 0, cap: settings.capName, pe: l ? null : q.pe, fundamentals: f, record: records.get(key),
+      earningsInDays: f?.nextEarnings ? Math.round((Date.parse(f.nextEarnings + 'T12:00') - now) / DAY_MS) : null };
+  }).filter(Boolean);
+  return { stocks, holdings, positions, ex, cash, notes: [...notes] };
+}
+
+/* ---------- what to do now ---------- */
+// Past results of the state a stock is in now. Under three separate spells is too little to lean on.
+export function trackRecord(s) {
+  const r = s.record?.states?.[s.a.state];
+  return r ? { edge: r.edge, spells: r.spells, enough: r.spells >= 3 } : null;
+}
+const usd0 = x => '$' + Math.round(x).toLocaleString('en-US'), p2 = x => x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function recordText(s) {
+  const t = trackRecord(s);
+  if (!t) return 'No past record to check this rule on.';
+  const vs = `${Math.abs(t.edge * 100).toFixed(1)} points ${t.edge < 0 ? 'worse' : 'better'} than an average week`;
+  return `Past record: 13 weeks after this signal, ${s.key} did ${vs}, over ${t.spells} separate ${t.spells === 1 ? 'spell' : 'spells'}.${t.enough ? '' : ' That is too few to trust.'}`;
+}
+// Which stocks need their past record read before a call can be made.
+export const needsRecord = stocks => [...new Set(stocks.filter(s => s.ready && !s.cash && !s.broad && !s.record &&
+  ((s.held > 0 && s.a.state === 'downtrend') || (!s.lev && s.a.inZone && !s.a.tentative))).map(s => s.key))];
+
+/* One answer for "what should I do right now": up to three moves in order, or nothing. A move has to clear every one of these:
+   - big enough to matter (US$100, or half a percent of everything owned)
+   - trims come from the person's own limits; trend sales need two weeks in a row in a downtrend
+   - trend sales and buys are dropped if the same signal did worse than an average week for that stock in the past
+   - no stock buys in the seven days before earnings
+   - buys use cash in one account, plus at most half of any T-bill fund there
+   skips: {moveId: 'YYYY-MM-DD'} hides a move through that date. */
+export function nextMoves({ stocks, holdings, accounts, ex, settings: set = DEFAULTS, skips = {}, today }) {
+  const min = Math.max(100, ex.owned * 0.005), moves = [], held = [], by = new Map(stocks.map(s => [s.symbol, s])), avoid = new Set();
+  for (const s of stocks) {
+    if (blocked(s, ex, set)) continue;
+    const t = trackRecord(s);
+    if (s.earningsInDays != null && s.earningsInDays >= 0 && s.earningsInDays <= 7) { avoid.add(s.symbol); held.push({ symbol: s.symbol, why: `In its buy zone, but it reports earnings in ${s.earningsInDays} days. Wait until after.` }); }
+    else if (!s.broad && t?.enough && t.edge < 0) { avoid.add(s.symbol); held.push({ symbol: s.symbol, why: `In its buy zone, but this signal has done worse than an average week for it.` }); }
+  }
+  for (const w of swaps(holdings, stocks, ex, set, avoid)) {
+    const s = by.get(w.symbol), t = trackRecord(s);
+    if (w.amount < min || (w.kind === 'trend' && s.a.state !== 'downtrend')) continue;
+    if (w.kind === 'trend' && s.a.before !== 'downtrend') { held.push({ symbol: s.symbol, why: 'Just slipped into a downtrend. Wait for a second week before selling.' }); continue; }
+    if (w.kind === 'trend' && t?.enough && t.edge > 0) { held.push({ symbol: s.symbol, why: 'In a downtrend, but selling on that signal has not helped with this stock before.' }); continue; }
+    moves.push({ id: `sell-${w.symbol}`, rank: w.kind === 'trend' ? 1 : 0, side: 'sell', symbol: w.symbol, account: w.account, accountName: w.accountName, amount: w.amount, price: s.q.bid || s.q.last, then: w.to,
+      title: `Sell ${usd0(w.amount)} of ${w.symbol} and buy ${w.to}`, why: w.why, against: w.against[0], tax: w.against[1] || null,
+      change: w.kind !== 'trend' ? `Changes if ${w.kind === 'limit' ? `${w.key} falls` : 'leveraged funds fall'} back under your limit, or you raise it in Setup.` : `Changes if ${s.key} gets back above ${p2(s.a.flip.first)}.`,
+      record: w.kind === 'trend' ? recordText(s) : null });
+  }
+  // Buys: the account with the most money ready.
+  const funds = accounts.map(a => {
+    const cash = a.bal?.cash?.USD || 0, park = holdings.filter(h => h.account === a.id && by.get(h.symbol)?.cash && by.get(h.symbol).q.currency === 'USD').sort((x, y) => y.value - x.value)[0];
+    return { a, cash, park, spare: park ? park.value / 2 : 0 };
+  }).sort((x, y) => y.cash + y.spare - x.cash - x.spare)[0];
+  const money = funds ? funds.cash + funds.spare : 0;
+  if (money >= min) {
+    const plan = newMoney(money, stocks.filter(s => !avoid.has(s.symbol) && s.q.currency === 'USD'), ex, { ...set, coreShare: set.coreShare * funds.cash / money });
+    let cash = funds.cash;
+    for (const b of plan.buys) {
+      if (b.amount < min) continue;
+      const s = by.get(b.symbol), fromCash = Math.min(cash, b.amount), rest = b.amount - fromCash; cash -= fromCash;
+      moves.push({ id: `buy-${b.symbol}`, rank: 2, side: 'buy', symbol: b.symbol, account: funds.a.id, accountName: funds.a.name, amount: b.amount, price: b.limit ? Math.min(b.limit, s.q.ask || s.q.last) : s.q.ask || s.q.last,
+        fund: rest > 1 ? { symbol: funds.park.symbol, amount: rest } : null, title: `Buy ${usd0(b.amount)} of ${b.symbol}`,
+        why: b.why + (rest > 1 ? ` Pay for it by selling ${usd0(rest)} of ${funds.park.symbol} first.` : ''),
+        against: s.broad ? 'The whole market can fall right after you buy. Buying a set amount each month evens that out.' : reasons(s).no[0], tax: null,
+        change: s.broad ? 'Doesn’t depend on price.' : `Changes if it rises above ${p2(s.a.zone[1])} or falls below ${p2(s.a.zone[0])}. The idea is wrong below ${p2(s.a.wrongBelow)}.`,
+        record: s.broad ? null : recordText(s) });
+    }
+  }
+  const skipped = moves.filter(m => skips[m.id] >= today), open = moves.filter(m => !(skips[m.id] >= today)).sort((a, b) => a.rank - b.rank || b.amount - a.amount).slice(0, 3);
+  // Decided in advance, so there is nothing to agonise over later.
+  const triggers = stocks.filter(s => s.ready && !s.cash && !s.lev && !s.broad && s.a.state !== 'unknown').map(s => {
+    const a = s.a;
+    if (a.state === 'downtrend') return { symbol: s.symbol, at: a.flip.first, gap: a.flip.first / a.price - 1, text: `If ${s.symbol} rises above ${p2(a.flip.first)}, the fall has paused. Look again then.` };
+    if (a.state === 'turning') return a.flip.full > a.price ? { symbol: s.symbol, at: a.flip.full, gap: a.flip.full / a.price - 1, text: `If ${s.symbol} finishes a week above ${p2(a.flip.full)}, its long trend is recovering.` } : null;
+    if (a.inZone || a.price < a.zone[0] || blocked({ ...s, a: { ...a, inZone: true } }, ex, set)) return null;
+    return { symbol: s.symbol, at: a.zone[1], gap: a.zone[1] / a.price - 1, text: `If ${s.symbol} drops to ${p2(a.zone[1])}, it enters its buy zone.` };
+  }).filter(Boolean).sort((x, y) => Math.abs(x.gap) - Math.abs(y.gap)).slice(0, 3);
+  const monthly = set.monthly > 0 ? newMoney(set.monthly, stocks.filter(s => !avoid.has(s.symbol)), ex, set) : null;
+  const n = open.length;
+  return { headline: n === 0 ? 'Do nothing today' : n === 1 ? 'One move worth making' : `${n === 2 ? 'Two' : 'Three'} moves worth making, in this order`,
+    reason: n ? null : skipped.length ? 'You skipped what was suggested, and nothing else clears the bar.' : 'You’re inside your limits, and no buy has both a good price and money ready for it.', moves: open, skipped, held, triggers, monthly };
+}
+
+// The same answer as a text message.
+export function movesText(r) {
+  const lines = [r.headline + '.'];
+  if (r.reason) lines.push(r.reason);
+  r.moves.forEach((m, i) => lines.push(`${i + 1}. ${m.title}, near ${p2(m.price)} (${m.accountName}). ${m.why} Against: ${m.against}`));
+  if (r.triggers.length) lines.push('Next: ' + r.triggers.slice(0, 2).map(t => `${t.text}`).join(' '));
+  return lines.join('\n');
 }

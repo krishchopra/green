@@ -10,9 +10,9 @@ These are rules applied to prices, not advice.
 
 | Page | What it does |
 |---|---|
-| Today | All accounts plus outside holdings, exposure with leverage counted, stocks in a buy zone, daily movers and why they moved |
+| Today | What to do now: up to three moves in order, or nothing. Then all accounts plus outside holdings, exposure with leverage counted, stocks in a buy zone, daily movers and why they moved |
 | Stocks | A card for each stock: trend, buy zone, the case for and against, technicals, business numbers, and how the rules did on it |
-| Ideas | A split for new money and possible swaps, within limits you set |
+| Ideas | A split for new money, possible swaps, and a scan of the S&P 500 for stocks you do not own |
 | Trade | A ticket with exposure before and after. Sending it asks for approval in the Questrade app |
 | Rule check | Replays the rules on about three years of weekly prices |
 | Setup | Your limits and holdings kept elsewhere |
@@ -31,6 +31,7 @@ Someone outside your Claude organization can't use your copy, because Claude doe
 
 - `app/core.js`: every rule, as pure functions. The planned texting agent should import this file rather than copy it.
 - `app/data.js`: Questrade calls, paced under its limit of 50 reads a minute.
+- `app/sp500.json`: the companies the opportunity scan checks. `tools/update-sp500.mjs` rebuilds it.
 - `app/app.js`, `index.html`, `style.css`: the page. There is no build step.
 
 ```

@@ -156,3 +156,76 @@ test('trimming a leveraged fund counts before trimming the stock, and index fund
 test('unknown earnings date is not treated as today', () => {
   assert.ok(!c.reasons({ ...stock('A', 'pullback'), earningsInDays: null }).no.join(' ').includes('Earnings'));
 });
+
+test('the scan skips what you own, spreads across themes and favours the ones you own least of', () => {
+  const ex = c.exposure([{ symbol: 'X', value: 300, theme: 'Technology' }, { symbol: 'Y', value: 450, theme: 'Chips and memory' }, { symbol: 'VOO', value: 250, theme: 'Broad market' }]);
+  const q = (o = {}) => ({ last: 90, high52: 100, low52: 60, pe: 20, shares: 1e9, ...o });
+  const list = [['X', 'Technology'], ['T1', 'Technology'], ['T2', 'Technology'], ['E1', 'Energy'], ['E2', 'Energy'], ['C1', 'Chips and memory'], ['LOSS', 'Energy'], ['CRASH', 'Energy'], ['TOP', 'Energy'], ['NOQ', 'Energy']].map(([s, theme]) => ({ s, n: s, theme }));
+  const quotes = new Map(list.filter(x => x.s !== 'NOQ').map(x => [x.s, q()]));
+  quotes.set('E2', q({ shares: 5e9 })); quotes.set('LOSS', q({ pe: 0 })); quotes.set('CRASH', q({ last: 61 })); quotes.set('TOP', q({ last: 100 }));
+  const r = c.screen(list, quotes, ex, new Set(['X']), set);
+  assert.deepEqual(r.picks.map(p => p.symbol), ['E2', 'T1', 'E1', 'T2']);
+  assert.equal(r.priced, 9); assert.equal(r.passed, 4);
+  assert.equal(c.screen(list, quotes, ex, new Set(), set, { ...c.SCAN, chart: 2 }).picks.length, 2);
+});
+
+test('scan results must be confirmed uptrends inside their zone', () => {
+  const ex = c.exposure([]), row = (symbol, state, inZone, pe = 20) => ({ symbol, theme: 'Energy', pe, a: { state, inZone } });
+  assert.deepEqual(c.finds([row('A', 'turning', true), row('B', 'uptrend', true), row('C', 'pullback', false), row('D', 'pullback', true, 30), row('E', 'pullback', true, 10)], ex).map(x => x.symbol), ['E', 'D', 'B']);
+});
+
+const good = { states: { pullback: { edge: 0.03, spells: 4 }, downtrend: { edge: -0.04, spells: 4 } } };
+const money = { id: 'x', name: 'Cash', bal: { cash: { USD: 1000 } } };
+const run = (stocks, pos, o = {}) => {
+  const ex = c.exposure(pos, o.cash ?? 1000), holdings = pos.map(p => ({ account: 'x', accountName: 'Cash', symbol: p.symbol, value: p.value, gain: 0.1 }));
+  return c.nextMoves({ stocks: stocks.map(s => ({ key: s.under || s.symbol, ready: true, held: pos.find(p => p.symbol === s.symbol)?.value || 0, q: { last: 100, currency: 'USD' }, record: good, ...s })), holdings, accounts: [{ ...money, bal: { cash: { USD: o.cash ?? 1000 } } }], ex, settings: set, today: '2030-01-10', ...o });
+};
+const voo = stock('VOO', 'uptrend', { broad: true, theme: 'Broad market' }), vooPos = { symbol: 'VOO', value: 9000, theme: 'Broad market' };
+
+test('what to do now: a buy in its zone with cash ready becomes a move', () => {
+  const r = run([voo, stock('A', 'pullback')], [vooPos]);
+  assert.deepEqual(r.moves.map(m => m.id).sort(), ['buy-A', 'buy-VOO']);
+  assert.ok(Math.abs(r.moves.reduce((s, m) => s + m.amount, 0) - 1000) < 1e-6);
+  for (const m of r.moves) assert.ok(m.why && m.against && m.change && m.price > 0 && m.amount > 0);
+  assert.match(c.movesText(r), /^Two moves worth making/);
+});
+
+test('what to do now: no money and inside limits means do nothing, with triggers', () => {
+  const up = stock('A', 'uptrend'); up.a = { ...up.a, inZone: false, price: 110, zone: [95, 104.5] };
+  const r = run([voo, up], [vooPos], { cash: 20 });
+  assert.equal(r.headline, 'Do nothing today'); assert.equal(r.moves.length, 0);
+  assert.match(r.triggers[0].text, /A drops to 104\.50/); assert.match(c.movesText(r), /Do nothing today/);
+});
+
+test('what to do now: a bad past record or near earnings blocks a buy and says so', () => {
+  const bad = run([voo, stock('A', 'pullback', { record: { states: { pullback: { edge: -0.02, spells: 5 } } } })], [vooPos]);
+  assert.ok(!bad.moves.some(m => m.symbol === 'A')); assert.match(bad.held[0].why, /worse than an average week/);
+  const few = run([voo, stock('A', 'pullback', { record: { states: { pullback: { edge: -0.02, spells: 2 } } } })], [vooPos]);
+  assert.ok(few.moves.some(m => m.symbol === 'A' && /too few/.test(m.record)));
+  const soon = run([voo, stock('A', 'pullback', { earningsInDays: 3 })], [vooPos]);
+  assert.ok(!soon.moves.some(m => m.symbol === 'A')); assert.match(soon.held[0].why, /earnings/);
+});
+
+test('what to do now: a trend sale needs two weeks and a record that supports it', () => {
+  const down = (before, record = good) => { const s = stock('D', 'downtrend', { record }); s.a = { ...s.a, before, flip: { first: 110, full: 120 }, inZone: false }; return s; };
+  const pos = [vooPos, { symbol: 'D', value: 900, theme: 'Technology' }], go = s => run([voo, s], pos, { cash: 0 });
+  assert.deepEqual(go(down('downtrend')).moves.map(m => m.id), ['sell-D']);
+  assert.match(go(down('uptrend')).held[0].why, /second week/); assert.equal(go(down('uptrend')).moves.length, 0);
+  assert.equal(go(down('downtrend', { states: { downtrend: { edge: 0.05, spells: 4 } } })).moves.length, 0);
+});
+
+test('what to do now: skipped moves stay away until the date passes, and T-bills fund at most half', () => {
+  const st = [voo, stock('A', 'pullback')];
+  assert.ok(!run(st, [vooPos], { skips: { 'buy-A': '2030-01-10' } }).moves.some(m => m.id === 'buy-A'));
+  assert.ok(run(st, [vooPos], { skips: { 'buy-A': '2030-01-09' } }).moves.some(m => m.id === 'buy-A'));
+  const tb = { ...stock('SGOV', 'unknown', { cash: true, theme: 'Cash and T-bills' }) }, r = run([...st, tb], [vooPos, { symbol: 'SGOV', value: 1000, theme: 'Cash and T-bills' }], { cash: 0 });
+  assert.deepEqual(r.moves.map(m => [m.symbol, m.amount, m.fund.symbol, m.fund.amount]), [['A', 500, 'SGOV', 500]]);
+});
+
+test('the picture is built from raw broker data', () => {
+  const quotes = new Map([['ABC', { last: 10, currency: 'USD', uuid: 'u' }], ['ABCU', { last: 5, currency: 'USD', uuid: 'v' }], ['X.TO', { last: 14, currency: 'CAD', uuid: 'w' }]]);
+  const meta = new Map([['ABC', { symbol: 'ABC', sector: 'CommunicationServices' }], ['ABCU', { description: 'DIREXION DAILY ABC BULL 2X ETF' }]]);
+  const p = c.buildPicture({ accounts: [{ id: 'a', name: 'Cash', pos: [{ symbol: 'ABC', qty: 10, avg: 8 }, { symbol: 'ABCU', qty: 10, avg: 5 }, { symbol: 'GONE', qty: 1 }], bal: { cashUsd: 50 } }], outside: [{ symbol: 'X.TO', units: 10 }], quotes, meta, candles: new Map(), rate: 1.4 });
+  assert.equal(Math.round(p.ex.owned), 300); assert.equal(p.stocks.find(s => s.symbol === 'ABCU').key, 'ABC'); assert.equal(p.stocks.find(s => s.symbol === 'ABCU').theme, 'Communication Services');
+  assert.deepEqual(p.notes, ['GONE']);
+});

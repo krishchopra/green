@@ -58,3 +58,4 @@ form{display:grid;gap:14px}label{display:grid;align-content:start;gap:5px;font-w
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .detail h3,section>h3{margin-block:22px 6px}.two>section>h3:first-child{margin-top:8px}.split,main>form,.cards{margin-top:18px}
 @media(max-width:600px){.bar>span:first-child{font-size:14px;overflow-wrap:anywhere}}
+.moves{list-style:none;padding:0;margin:18px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px}.moves li{margin:0;max-width:760px}.moves h2{margin:0 0 4px}.big{font-size:clamp(24px,3.4vw,34px);margin-top:52px}

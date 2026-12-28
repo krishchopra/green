@@ -93,7 +93,7 @@ export function makeClient(mcp, { onWait = () => {} } = {}) {
       return out;
     },
     // One bad symbol can sink a whole batch, so split and retry until it is alone.
-    async quotes(symbols) {
+    async quotes(symbols, onBatch = () => {}) {
       const out = new Map();
       const go = async list => {
         if (!list.length) return;
@@ -102,7 +102,7 @@ export function makeClient(mcp, { onWait = () => {} } = {}) {
             symbol: q.symbol, uuid: q.securityUuid, currency: q.currency, last: num(q.lastPrice), bid: num(q.bidPrice), ask: num(q.askPrice),
             open: num(q.openPrice), high: num(q.highPrice), low: num(q.lowPrice), high52: num(q.highPrice52Weeks), low52: num(q.lowPrice52Weeks),
             change: num(q.priceChangePercent), pe: num(q.peRatio), eps: num(q.eps), yield: num(q.dividendYield), volume: num(q.volume),
-            avgVolume: num(q.averageVolume20Days), exDiv: q.lastExDividendDate, market: q.marketState, isOpen: q.isTradingHour === true,
+            avgVolume: num(q.averageVolume20Days), shares: num(q.sharesOutstanding), exDiv: q.lastExDividendDate, market: q.marketState, isOpen: q.isTradingHour === true,
             time: Date.parse(q.lastTradeTime) || null,
           });
         } catch (e) {
@@ -111,7 +111,7 @@ export function makeClient(mcp, { onWait = () => {} } = {}) {
         }
       };
       const ok = [...new Set(symbols)].filter(s => /^[A-Za-z0-9.:-]{1,32}$/.test(s));
-      for (let i = 0; i < ok.length; i += 20) await go(ok.slice(i, i + 20));
+      for (let i = 0; i < ok.length; i += 20) { onBatch(i, ok.length); await go(ok.slice(i, i + 20)); }
       return out;
     },
     async meta(symbol) {
