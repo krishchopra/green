@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stock decisions</title>
+<meta name="claude:search" content="A private stock dashboard that reads the viewer's own Questrade accounts. It shows true exposure with leverage counted, buy zones with reasons for and against, ideas for new money and swaps, daily movers, a check of each rule on past prices, and a trade ticket approved in the Questrade app. White panels with a cobalt strip. Also known as a portfolio tracker, stock screener or investing app.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <strong>Stock decisions</strong>
+    <nav aria-label="Sections">
+      <a href="#today">Today</a><a href="#stocks">Stocks</a><a href="#ideas">Ideas</a><a href="#trade">Trade</a><a href="#rules">Rule check</a><a href="#setup">Setup</a>
+    </nav>
+    <button id="refresh" type="button">Refresh</button>
+  </div>
+</header>
+<p id="status" role="status" class="wrap"></p>
+<main id="view" class="wrap"><h1>Reading your accounts</h1><p>The first load takes a minute or two, because Questrade limits how fast prices can be read. After that it is quick.</p></main>
+<footer class="wrap">These are rules applied to prices, not advice. They can be wrong, and past results don’t predict future ones. Every order needs your approval in the Questrade app.</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

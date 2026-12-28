@@ -1,0 +1,13 @@
+{
+  "mcp": {
+    "servers": [
+      {
+        "server": "Questrade",
+        "tools": ["list_accounts", "get_positions", "get_balances", "list_watchlists", "get_watchlist", "search_symbols", "get_quotes", "get_historical_data", "create_order_instruction", "get_instruction"]
+      }
+    ]
+  },
+  "db": {},
+  "user": {},
+  "sample": { "webSearch": true }
+}
