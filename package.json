@@ -1,0 +1,11 @@
+{
+  "name": "green",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A stock decision dashboard on top of a Questrade connector",
+  "scripts": {
+    "test": "node --test test/core.test.js",
+    "test:page": "node test/page.mjs"
+  }
+}
