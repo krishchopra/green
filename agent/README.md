@@ -2,32 +2,32 @@
 
 Text it "how is MU?", "what should I do?", "any swaps?" or "what if I buy $1,000 of GOOG?". It reads your Questrade accounts live and answers from the same rules as the dashboard (`../app/core.js`). It also sends:
 
-- **A morning text** at 8:00 AM New York time on weekdays: the last session's biggest moves, what is in a buy zone, what is in a downtrend.
-- **Alerts** when something you follow enters its buy zone, or something you own slips into a downtrend. Checked hourly from 10:05 AM to 3:05 PM. At most three a day, and three days apart for the same signal.
+- a morning text at 8:00 AM New York time on weekdays, with the last session's biggest moves, what is in a buy zone, and what is in a downtrend
+- alerts when something you follow enters its buy zone, or something you own slips into a downtrend. It checks hourly from 10:05 AM to 3:05 PM and sends at most three a day, with at least three days between alerts for the same signal
 
-It can plan a trade but **can't place one**. Questrade's personal API is read only, so you place orders from the dashboard or the Questrade app.
+It can plan a trade but can't place one, because Questrade's personal API is read only. You place orders from the dashboard or the Questrade app.
 
-It has no news, sales figures or profit margins yet. Those are on the dashboard.
+It has no news, sales figures, or profit margins yet, so look those up on the dashboard.
 
 ## What you need
 
 | | Cost | Notes |
 |---|---|---|
-| An AWS account | A few cents per question for Claude, close to nothing for the rest | Check that your credits cover Claude on Amazon Bedrock. It is a third-party model, and not every credit does. |
+| An AWS account | A few cents per question for Claude, close to nothing for the rest | Check that your credits cover Claude on Amazon Bedrock, because some don't cover third-party models. |
 | A Questrade account | Free | Used through its [personal API](https://www.questrade.com/api/documentation/getting-started) |
 | A texting service of your own | See below | Pick one. You can switch later. |
 
-**iMessage, through [Sendblue](https://sendblue.com/pricing).** The free plan covers up to 10 people, each of whom texts the number once first. Sendblue doesn't say whether Canadian phone numbers work on it, so try that before building on it. The next plan is US$100 a month.
+For iMessage, use [Sendblue](https://sendblue.com/pricing). The free plan covers up to 10 people, each of whom texts the number once first. Sendblue doesn't say whether Canadian phone numbers work on it, so test your number on the free plan first. The next plan is US$100 a month.
 
-**Ordinary texts, through [Twilio](https://www.twilio.com/en-us/sms/pricing/ca).** Works with Canadian numbers. A number is US$1.15 a month, and each part of a text (about 160 characters) is roughly 1.7 cents out and 0.8 cents in. Use a paid account: trials [can't send your own wording](https://www.twilio.com/docs/usage/trials). Don't share someone else's account. Whoever holds its keys can read every text, and they pay the bill.
+For ordinary texts, use [Twilio](https://www.twilio.com/en-us/sms/pricing/ca), which works with Canadian numbers. A number is US$1.15 a month, and each part of a text (about 160 characters) is roughly 1.7 cents out and 0.8 cents in. You need a paid account, because trials [can't send your own wording](https://www.twilio.com/docs/usage/trials). Don't share someone else's account, since its owner would pay your bill and anyone with its keys could read your texts.
 
 ## Set it up
 
-Everything runs in your browser. No installs.
+You do all of this in your browser, with nothing to install.
 
 ### 1. Put it on AWS
 
-1. Sign in to the [AWS console](https://console.aws.amazon.com/), choose the **US East (N. Virginia)** region, and open **CloudShell** (the `>_` icon at the top).
+1. Sign in to the [AWS console](https://console.aws.amazon.com/), choose the US East (N. Virginia) region, and open CloudShell (the `>_` icon at the top).
 2. Paste:
 
    ```
@@ -36,7 +36,7 @@ Everything runs in your browser. No installs.
    ```
 3. Keep the two web addresses it prints at the end.
 
-The first time you use Claude on Bedrock, AWS may ask for a short form about how you'll use it. Open **Amazon Bedrock**, find **Claude Opus 5.5** in the model catalog and fill it in there.
+The first time you use Claude on Bedrock, AWS may ask for a short form about how you'll use it. Open Amazon Bedrock, find Claude Opus 5.5 in the model catalog and fill it in there.
 
 ### 2. Link Questrade
 
@@ -56,13 +56,13 @@ npm run admin -- ask +14165550123 "how is MU doing?"
 
 ### 4. Connect a texting service
 
-**Sendblue:** sign up and get your number and API keys. In the dashboard under **Developer > Webhooks**, add the `SendblueWebhook` address for received messages, with a secret you make up. Then:
+For Sendblue, sign up and get your number and API keys. In the dashboard under **Developer > Webhooks**, add the `SendblueWebhook` address for received messages, with a secret you make up. Then:
 
 ```
 npm run admin -- sendblue
 ```
 
-**Twilio:** upgrade the account and buy a Canadian number that can send texts. In the number's settings, under **A message comes in**, choose **Webhook**, paste the `TwilioWebhook` address and keep **HTTP POST**. Then:
+For Twilio, upgrade the account and buy a Canadian number that can send texts. In the number's settings, under **A message comes in**, choose **Webhook**, paste the `TwilioWebhook` address and keep **HTTP POST**. Then:
 
 ```
 npm run admin -- twilio
@@ -70,13 +70,13 @@ npm run admin -- twilio
 
 Text the number "help". The morning text and alerts start once you have texted it.
 
-### 5. Tell it about the rest
+### 5. Tell it what else you hold
 
 It can't see what you saved in the dashboard, so text it once: "I hold 150 units of VFV.TO outside Questrade", "I add $5,000 a month", "add META to my list". If you changed your limits in the dashboard's Setup, text those too, or the two will disagree.
 
 ## Adding someone else
 
-Repeat steps 2 and 3 with their number and **their own** Questrade token. Each person sees only their own accounts. Only numbers added this way get an answer.
+Repeat steps 2 and 3 with their number and their own Questrade token. Each person sees only their own accounts, and the agent ignores numbers that haven't been added.
 
 ## Upkeep
 
@@ -90,7 +90,7 @@ Repeat steps 2 and 3 with their number and **their own** Questrade token. Each p
 
 ## Privacy
 
-- Holdings, tokens and keys live in your own AWS account, encrypted. Nothing personal is in this repository.
+- Holdings, tokens, and keys are stored encrypted in your own AWS account. Nothing personal is in this repository.
 - Texts pass through Sendblue or Twilio, and ordinary texts are not encrypted. Scheduled texts leave out dollar totals.
 - Your questions, and the holdings needed to answer them, go to Claude inside Amazon Bedrock. Account numbers are never included.
 - Anyone holding your unlocked phone can ask it what you own.
